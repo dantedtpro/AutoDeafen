@@ -6,8 +6,11 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/ui/BasedButtonSprite.hpp>
+#include <Geode/ui/SliderNode.hpp>
+#include <Geode/ui/TextInput.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <string>
 #include <thread>
@@ -19,6 +22,9 @@ using namespace geode::prelude;
 
 namespace {
     constexpr int RESET_TAG = 1000;
+
+    // Set to true when a value changes in the menu, so the level re-checks it.
+    bool g_settingsDirty = false;
 
     // ---------------------------------------------------------------
     // Keys
@@ -253,123 +259,181 @@ public:
 class AutoDeafenPopup : public Popup {
 protected:
     CCMenuItemToggler* m_enabledToggle = nullptr;
-    CCLabelBMFont* m_defaultLabel = nullptr;
-    CCLabelBMFont* m_levelLabel = nullptr;
-    CCLabelBMFont* m_keyLabel = nullptr;
+    SliderNode* m_levelSlider = nullptr;
+    CCLabelBMFont* m_levelStatus = nullptr;
+    CCMenuItemSpriteExtra* m_resetBtn = nullptr;
+    CCLabelBMFont* m_keyValue = nullptr;
     bool m_inLevel = false;
+
+    static constexpr float NAME_Y = 72.f;
+    static constexpr float INPUT_Y = 46.f;
+    static constexpr float SLIDER_Y = 16.f;
+    static constexpr float STATUS_Y = -12.f;
+    static constexpr float ENABLED_Y = -48.f;
+    static constexpr float KEY_Y = -84.f;
+    static constexpr float LEFT_X = -185.f;
+    static constexpr float BLOCK_X = 100.f;
 
     CCMenuItemSpriteExtra* addBtn(char const* text, int tag, SEL_MenuHandler cb, CCPoint pos) {
         auto spr = ButtonSprite::create(text, "goldFont.fnt", "GJ_button_01.png", 0.8f);
-        spr->setScale(0.55f);
+        spr->setScale(0.5f);
         auto item = CCMenuItemSpriteExtra::create(spr, this, cb);
         item->setTag(tag);
         m_buttonMenu->addChildAtPosition(item, Anchor::Center, pos);
         return item;
     }
 
-    CCLabelBMFont* addLabel(char const* text, CCPoint pos, float scale = 0.5f) {
-        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-        label->setScale(scale);
-        label->setAnchorPoint({0.f, 0.5f});
+    void addName(std::string const& text, CCPoint pos, bool leftAligned, float maxWidth = 150.f) {
+        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setScale(0.45f);
+        // Long level names are shrunk to fit above their slider.
+        float w = label->getContentSize().width * 0.45f;
+        if (w > maxWidth && w > 0.f) label->setScale(0.45f * maxWidth / w);
+        if (leftAligned) label->setAnchorPoint({0.f, 0.5f});
         m_mainLayer->addChildAtPosition(label, Anchor::Center, pos);
-        return label;
+    }
+
+    // Sets the text and shrinks it if it doesn't fit in maxWidth.
+    static void setFitted(CCLabelBMFont* label, std::string const& text, float baseScale, float maxWidth) {
+        label->setString(text.c_str());
+        label->setScale(baseScale);
+        float w = label->getContentSize().width * baseScale;
+        if (w > maxWidth && w > 0.f) label->setScale(baseScale * maxWidth / w);
+    }
+
+    // Text box on top + slider below. Dragging the slider updates the text,
+    // and typing in the text box moves the slider.
+    SliderNode* addPercentControl(float cx, int value, std::function<void(int)> onChange) {
+        auto slider = SliderNode::create([onChange = std::move(onChange)](SliderNode*, float v) {
+            onChange(std::clamp(static_cast<int>(std::lround(v)), 1, 100));
+        });
+        slider->setContentSize({150.f, 10.f});
+        slider->setMin(1.f);
+        slider->setMax(100.f);
+        slider->setSnapStep(1.f);
+
+        auto input = TextInput::create(56.f, "50", "bigFont.fnt");
+        input->setAlignment(Label::Alignment::Center);
+        input->setMaxCharCount(3);
+        slider->linkTextInput(input, 0);
+        slider->setValue(static_cast<float>(value));
+
+        auto pct = CCLabelBMFont::create("%", "bigFont.fnt");
+        pct->setScale(0.5f);
+
+        m_mainLayer->addChildAtPosition(input, Anchor::Center, {cx - 8.f, INPUT_Y});
+        m_mainLayer->addChildAtPosition(pct, Anchor::Center, {cx + 30.f, INPUT_Y});
+        m_mainLayer->addChildAtPosition(slider, Anchor::Center, {cx, SLIDER_Y});
+        return slider;
     }
 
     bool init() {
-        if (!Popup::init(360.f, 240.f)) return false;
+        if (!Popup::init(420.f, 236.f)) return false;
         this->setTitle("AutoDeafen");
 
         m_inLevel = PlayLayer::get() != nullptr;
 
+        // Default (centered when it's the only column, i.e. outside a level)
+        float defaultX = m_inLevel ? -BLOCK_X : 0.f;
+        this->addName("Default", {defaultX, NAME_Y}, false);
+        this->addPercentControl(defaultX, globalPercent(), [this](int v) {
+            this->onDefaultChanged(v);
+        });
+
+        // This level
+        if (m_inLevel) {
+            auto pl = PlayLayer::get();
+            std::string levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
+            if (levelName.empty()) levelName = "This level";
+            this->addName(levelName, {BLOCK_X, NAME_Y}, false);
+            m_levelSlider = this->addPercentControl(BLOCK_X, targetPercent(pl->m_level), [this](int v) {
+                this->onLevelChanged(v);
+            });
+
+            m_levelStatus = CCLabelBMFont::create("Using the default", "chatFont.fnt");
+            m_levelStatus->setScale(0.6f);
+            m_levelStatus->setOpacity(170);
+            m_mainLayer->addChildAtPosition(m_levelStatus, Anchor::Center, {BLOCK_X, STATUS_Y});
+
+            m_resetBtn = this->addBtn("Reset", 0, menu_selector(AutoDeafenPopup::onReset), {BLOCK_X, STATUS_Y});
+            this->refreshLevelStatus();
+        }
+
         // Enabled
-        this->addLabel("Enabled", {-165.f, 68.f});
+        this->addName("Enabled", {LEFT_X, ENABLED_Y}, true);
         m_enabledToggle = CCMenuItemToggler::createWithStandardSprites(
-            this, menu_selector(AutoDeafenPopup::onEnabled), 0.6f
+            this, menu_selector(AutoDeafenPopup::onEnabled), 0.55f
         );
         m_enabledToggle->toggle(Mod::get()->getSettingValue<bool>("enabled"));
-        m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {-70.f, 68.f});
-
-        // Default percentage (all levels)
-        m_defaultLabel = this->addLabel("", {-165.f, 36.f});
-        float xs[4] = {10.f, 43.f, 76.f, 109.f};
-        int deltas[4] = {-5, -1, 1, 5};
-        char const* names[4] = {"-5", "-1", "+1", "+5"};
-        for (int i = 0; i < 4; i++) {
-            this->addBtn(names[i], deltas[i], menu_selector(AutoDeafenPopup::onDefault), {xs[i], 36.f});
-        }
-
-        // Percentage for this level
-        m_levelLabel = this->addLabel("", {-165.f, 4.f});
-        if (m_inLevel) {
-            for (int i = 0; i < 4; i++) {
-                this->addBtn(names[i], deltas[i], menu_selector(AutoDeafenPopup::onLevel), {xs[i], 4.f});
-            }
-            this->addBtn("Reset", RESET_TAG, menu_selector(AutoDeafenPopup::onLevel), {148.f, 4.f});
-        }
+        m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {-95.f, ENABLED_Y});
 
         // Key
-        m_keyLabel = this->addLabel("", {-165.f, -32.f});
-        this->addBtn("Record", 0, menu_selector(AutoDeafenPopup::onRecord), {95.f, -32.f});
-        this->addBtn("Test", 0, menu_selector(AutoDeafenPopup::onTest), {148.f, -32.f});
+        this->addName("Key", {LEFT_X, KEY_Y}, true);
+        m_keyValue = CCLabelBMFont::create("", "goldFont.fnt");
+        m_mainLayer->addChildAtPosition(m_keyValue, Anchor::Center, {-40.f, KEY_Y});
+        this->addBtn("Record", 0, menu_selector(AutoDeafenPopup::onRecord), {60.f, KEY_Y});
+        this->addBtn("Test", 0, menu_selector(AutoDeafenPopup::onTest), {115.f, KEY_Y});
+        this->refreshKey();
 
-        auto hint = CCLabelBMFont::create("Set the same keys in Discord: Settings > Keybinds > Toggle Deafen", "chatFont.fnt");
-        hint->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(hint, Anchor::Center, {0.f, -75.f});
-
-        this->refresh();
         return true;
     }
 
-    void refresh() {
-        m_defaultLabel->setString(fmt::format("Default: {}%", globalPercent()).c_str());
+    void refreshKey() {
+        setFitted(m_keyValue, keysToString(getKeys()), 0.45f, 110.f);
+    }
 
-        if (m_inLevel) {
-            auto pl = PlayLayer::get();
-            int ov = pl ? levelOverride(pl->m_level) : 0;
-            m_levelLabel->setString(
-                ov > 0 ? fmt::format("This level: {}%", ov).c_str()
-                       : fmt::format("This level: default").c_str()
-            );
-        } else {
-            m_levelLabel->setString("This level: open from a level");
-            m_levelLabel->setScale(0.4f);
+    void refreshLevelStatus() {
+        auto pl = PlayLayer::get();
+        bool custom = pl && levelOverride(pl->m_level) > 0;
+        if (m_levelStatus) m_levelStatus->setVisible(!custom);
+        if (m_resetBtn) {
+            m_resetBtn->setVisible(custom);
+            m_resetBtn->setEnabled(custom);
         }
+    }
 
-        m_keyLabel->setString(fmt::format("Key: {}", keysToString(getKeys())).c_str());
+    void onDefaultChanged(int value) {
+        Mod::get()->setSettingValue<int64_t>("percent", static_cast<int64_t>(value));
+        g_settingsDirty = true;
+
+        // A level without its own percentage follows the default.
+        auto pl = PlayLayer::get();
+        if (m_levelSlider && pl && levelOverride(pl->m_level) == 0) {
+            m_levelSlider->setValue(static_cast<float>(value));
+        }
+    }
+
+    void onLevelChanged(int value) {
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        auto key = levelKey(pl->m_level);
+        if (key.empty()) return;
+        Mod::get()->setSavedValue<int>(key, value);
+        g_settingsDirty = true;
+        this->refreshLevelStatus();
+    }
+
+    void onReset(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        auto key = levelKey(pl->m_level);
+        if (key.empty()) return;
+        Mod::get()->setSavedValue<int>(key, 0);
+        g_settingsDirty = true;
+        if (m_levelSlider) m_levelSlider->setValue(static_cast<float>(globalPercent()));
+        this->refreshLevelStatus();
     }
 
     void onEnabled(CCObject*) {
         // The toggler reports its previous state inside the callback.
         bool now = !m_enabledToggle->isToggled();
         Mod::get()->setSettingValue<bool>("enabled", now);
-    }
-
-    void onDefault(CCObject* sender) {
-        int delta = static_cast<CCNode*>(sender)->getTag();
-        int value = std::clamp(globalPercent() + delta, 1, 100);
-        Mod::get()->setSettingValue<int64_t>("percent", static_cast<int64_t>(value));
-        this->refresh();
-    }
-
-    void onLevel(CCObject* sender) {
-        auto pl = PlayLayer::get();
-        if (!pl) return;
-        auto key = levelKey(pl->m_level);
-        if (key.empty()) return;
-
-        int tag = static_cast<CCNode*>(sender)->getTag();
-        if (tag == RESET_TAG) {
-            Mod::get()->setSavedValue<int>(key, 0);
-        } else {
-            int value = std::clamp(targetPercent(pl->m_level) + tag, 1, 100);
-            Mod::get()->setSavedValue<int>(key, value);
-        }
-        this->refresh();
+        g_settingsDirty = true;
     }
 
     void onRecord(CCObject*) {
         KeyRecordPopup::create([ref = Ref<AutoDeafenPopup>(this)]() {
-            ref->refresh();
+            ref->refreshKey();
         })->show();
     }
 
@@ -396,15 +460,8 @@ public:
 class $modify(AutoDeafenPlayLayer, PlayLayer) {
     struct Fields {
         bool deafened = false;
+        int lastPercent = -1;
     };
-
-    // Only acts in normal mode and without start positions.
-    bool shouldAct() {
-        if (!Mod::get()->getSettingValue<bool>("enabled")) return false;
-        if (m_isPracticeMode) return false;
-        if (m_startPosObject) return false;
-        return true;
-    }
 
     void doDeafen() {
         if (m_fields->deafened) return;
@@ -421,7 +478,24 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
-        if (!shouldAct()) {
+        // Cheap checks every frame (plain variable reads).
+        if (m_isPracticeMode || m_startPosObject) {
+            this->doUndeafen();
+            return;
+        }
+
+        if (g_settingsDirty) {
+            g_settingsDirty = false;
+            m_fields->lastPercent = -1;
+        }
+
+        // Everything else only runs when the percentage actually changes
+        // (about once per percent instead of every frame).
+        int percent = this->getCurrentPercentInt();
+        if (percent == m_fields->lastPercent) return;
+        m_fields->lastPercent = percent;
+
+        if (!Mod::get()->getSettingValue<bool>("enabled")) {
             this->doUndeafen();
             return;
         }
@@ -429,7 +503,7 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (m_fields->deafened) return;
         if (m_player1 && m_player1->m_isDead) return;
 
-        if (this->getCurrentPercentInt() >= targetPercent(m_level)) {
+        if (percent >= targetPercent(m_level)) {
             this->doDeafen();
         }
     }
@@ -441,6 +515,7 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
 
     void resetLevel() {
         this->doUndeafen();
+        m_fields->lastPercent = -1;
         PlayLayer::resetLevel();
     }
 
@@ -469,12 +544,33 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
         btn->setID("autodeafen-button"_spr);
 
         if (auto rightMenu = this->getChildByID("right-button-menu")) {
+            // Use the last visible button of the column as the size/position reference.
+            CCNode* ref = nullptr;
+            if (auto children = rightMenu->getChildren()) {
+                CCObject* obj = nullptr;
+                CCARRAY_FOREACH(children, obj) {
+                    auto node = static_cast<CCNode*>(obj);
+                    if (node->isVisible() && node->getContentSize().width > 0.f) ref = node;
+                }
+            }
+
+            float factor = 0.7f;
+            if (ref && btn->getContentSize().width > 0.f) {
+                float refWidth = ref->getContentSize().width * ref->getScale();
+                factor = std::clamp(refWidth / btn->getContentSize().width, 0.4f, 1.2f);
+            }
+            btn->setScale(factor);
+
             rightMenu->addChild(btn);
             rightMenu->updateLayout();
+
+            // Same horizontal axis as the button above it.
+            if (ref) btn->setPositionX(ref->getPositionX());
         } else {
             auto ownMenu = CCMenu::create();
             auto win = CCDirector::sharedDirector()->getWinSize();
             ownMenu->setPosition({win.width - 30.f, win.height / 2.f});
+            btn->setScale(0.7f);
             btn->setPosition({0.f, 0.f});
             ownMenu->addChild(btn);
             this->addChild(ownMenu);
