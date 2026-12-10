@@ -7,7 +7,7 @@
     "id": "dantedtpro.autodeafen",
     "name": "AutoDeafen",
     "developer": "dantedtpro",
-    "description": "Automatically deafens Discord when you reach a set percentage. Set a default for all levels and override it per level from the pause menu. Undeafens when you die, restart, or complete the level. Doesn't work in practice mode or with start positions.",
+    "description": "Automatically deafens Discord when you reach a set percentage. Set a default for all levels and a custom percentage per level from the pause menu. Undeafens when you die, restart, or complete the level. Doesn't work in practice mode or with start positions.",
     "settings": {
         "enabled": {
             "type": "bool",
@@ -17,20 +17,21 @@
         "percent": {
             "type": "int",
             "name": "Default Percentage",
-            "description": "Percentage used for every level that has no custom percentage. You can set a per-level percentage from the pause menu.",
+            "description": "Percentage used for every level that has no custom percentage. You can set a custom percentage per level with the AD button in the pause menu.",
             "default": 50,
             "min": 1,
             "max": 100,
             "control": { "slider": true, "input": true }
         },
-        "ctrl": { "type": "bool", "name": "Ctrl", "default": true },
-        "shift": { "type": "bool", "name": "Shift", "default": true },
-        "alt": { "type": "bool", "name": "Alt", "default": false },
-        "key": {
-            "type": "string",
-            "name": "Key",
-            "description": "A letter, a number, or F1-F12. Must match your Discord deafen keybind.",
-            "default": "D"
+        "keybind": {
+            "type": "button",
+            "name": "Discord Keybind",
+            "description": "The key combination that toggles deafen in Discord. Click <cy>Record keys</c> and press your combination. It must match Discord's keybind for Toggle Deafen (Discord > Settings > Keybinds).",
+            "buttons": {
+                "record": "Record keys",
+                "test": "Test",
+                "menu": "Open menu"
+            }
         }
     }
 }
