@@ -8,6 +8,11 @@
     "name": "AutoDeafen",
     "developer": "dantedtpro",
     "description": "Automatically deafens Discord when you reach a set percentage. Set a default for all levels and a custom percentage per level from the pause menu. Undeafens when you die, restart, or complete the level. Doesn't work in practice mode or with start positions.",
+    "resources": {
+        "sprites": [
+            "resources/*.png"
+        ]
+    },
     "settings": {
         "enabled": {
             "type": "bool",
@@ -17,11 +22,14 @@
         "percent": {
             "type": "int",
             "name": "Default Percentage",
-            "description": "Percentage used for every level that has no custom percentage. You can set a custom percentage per level with the AD button in the pause menu.",
+            "description": "Percentage used for every level that has no custom percentage. With 0 it never deafens. You can set a custom percentage per level with the Discord button in the pause menu.",
             "default": 50,
-            "min": 1,
+            "min": 0,
             "max": 100,
-            "control": { "slider": true, "input": true }
+            "control": {
+                "slider": true,
+                "input": true
+            }
         },
         "keybind": {
             "type": "button",

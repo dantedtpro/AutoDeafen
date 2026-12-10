@@ -156,11 +156,19 @@ namespace {
         return fmt::format("local-{}", std::string(level->m_levelName));
     }
 
-    // 0 = no custom percentage for this level.
+    // -1 = this level has no custom percentage (uses the default).
+    //  0-100 = the level's own percentage (0 never deafens).
     int levelOverride(GJGameLevel* level) {
         auto key = levelKey(level);
-        if (key.empty()) return 0;
-        return Mod::get()->getSavedValue<int>(key, 0);
+        if (key.empty()) return -1;
+        return Mod::get()->getSavedValue<int>(key + "-pct", -1);
+    }
+
+    // Per-level on/off switch (stored as "<level key>-off").
+    bool levelEnabled(GJGameLevel* level) {
+        auto key = levelKey(level);
+        if (key.empty()) return true;
+        return !Mod::get()->getSavedValue<bool>(key + "-off", false);
     }
 
     int globalPercent() {
@@ -169,7 +177,7 @@ namespace {
 
     int targetPercent(GJGameLevel* level) {
         int ov = levelOverride(level);
-        return ov > 0 ? ov : globalPercent();
+        return ov >= 0 ? ov : globalPercent();
     }
 }
 
@@ -259,7 +267,15 @@ public:
 class AutoDeafenPopup : public Popup {
 protected:
     CCMenuItemToggler* m_enabledToggle = nullptr;
-    SliderNode* m_levelSlider = nullptr;
+    CCMenuItemToggler* m_levelToggle = nullptr;
+    // A slider + its text box + the "%" sign.
+    struct PercentControl {
+        SliderNode* slider = nullptr;
+        TextInput* input = nullptr;
+        CCLabelBMFont* pct = nullptr;
+    };
+    PercentControl m_defaultCtl;
+    PercentControl m_levelCtl;
     CCLabelBMFont* m_levelStatus = nullptr;
     CCMenuItemSpriteExtra* m_resetBtn = nullptr;
     CCLabelBMFont* m_keyValue = nullptr;
@@ -303,28 +319,28 @@ protected:
 
     // Text box on top + slider below. Dragging the slider updates the text,
     // and typing in the text box moves the slider.
-    SliderNode* addPercentControl(float cx, int value, std::function<void(int)> onChange) {
-        auto slider = SliderNode::create([onChange = std::move(onChange)](SliderNode*, float v) {
-            onChange(std::clamp(static_cast<int>(std::lround(v)), 1, 100));
+    void addPercentControl(float cx, int value, PercentControl& ctl, std::function<void(int)> onChange) {
+        ctl.slider = SliderNode::create([onChange = std::move(onChange)](SliderNode*, float v) {
+            onChange(std::clamp(static_cast<int>(std::lround(v)), 0, 100));
         });
-        slider->setContentSize({150.f, 10.f});
-        slider->setMin(1.f);
-        slider->setMax(100.f);
-        slider->setSnapStep(1.f);
+        ctl.slider->setContentSize({150.f, 10.f});
+        ctl.slider->setMin(0.f);
+        ctl.slider->setMax(100.f);
+        ctl.slider->setSnapStep(1.f);
 
-        auto input = TextInput::create(56.f, "50", "bigFont.fnt");
-        input->setAlignment(Label::Alignment::Center);
-        input->setMaxCharCount(3);
-        slider->linkTextInput(input, 0);
-        slider->setValue(static_cast<float>(value));
+        ctl.input = TextInput::create(64.f, "50", "bigFont.fnt");
+        ctl.input->setAlignment(Label::Alignment::Center);
+        ctl.input->setMaxCharCount(3);
+        ctl.slider->linkTextInput(ctl.input, 0);
 
-        auto pct = CCLabelBMFont::create("%", "bigFont.fnt");
-        pct->setScale(0.5f);
+        ctl.pct = CCLabelBMFont::create("%", "bigFont.fnt");
+        ctl.pct->setScale(0.5f);
 
-        m_mainLayer->addChildAtPosition(input, Anchor::Center, {cx - 8.f, INPUT_Y});
-        m_mainLayer->addChildAtPosition(pct, Anchor::Center, {cx + 30.f, INPUT_Y});
-        m_mainLayer->addChildAtPosition(slider, Anchor::Center, {cx, SLIDER_Y});
-        return slider;
+        ctl.slider->setValue(static_cast<float>(value));
+
+        m_mainLayer->addChildAtPosition(ctl.input, Anchor::Center, {cx - 8.f, INPUT_Y});
+        m_mainLayer->addChildAtPosition(ctl.pct, Anchor::Center, {cx + 34.f, INPUT_Y});
+        m_mainLayer->addChildAtPosition(ctl.slider, Anchor::Center, {cx, INPUT_Y - 30.f});
     }
 
     bool init() {
@@ -336,7 +352,7 @@ protected:
         // Default (centered when it's the only column, i.e. outside a level)
         float defaultX = m_inLevel ? -BLOCK_X : 0.f;
         this->addName("Default", {defaultX, NAME_Y}, false);
-        this->addPercentControl(defaultX, globalPercent(), [this](int v) {
+        this->addPercentControl(defaultX, globalPercent(), m_defaultCtl, [this](int v) {
             this->onDefaultChanged(v);
         });
 
@@ -346,7 +362,7 @@ protected:
             std::string levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
             if (levelName.empty()) levelName = "This level";
             this->addName(levelName, {BLOCK_X, NAME_Y}, false);
-            m_levelSlider = this->addPercentControl(BLOCK_X, targetPercent(pl->m_level), [this](int v) {
+            this->addPercentControl(BLOCK_X, targetPercent(pl->m_level), m_levelCtl, [this](int v) {
                 this->onLevelChanged(v);
             });
 
@@ -359,13 +375,22 @@ protected:
             this->refreshLevelStatus();
         }
 
-        // Enabled
+        // Enabled: one checkbox under each slider
+        // (left = everything, right = only this level)
         this->addName("Enabled", {LEFT_X, ENABLED_Y}, true);
         m_enabledToggle = CCMenuItemToggler::createWithStandardSprites(
             this, menu_selector(AutoDeafenPopup::onEnabled), 0.55f
         );
         m_enabledToggle->toggle(Mod::get()->getSettingValue<bool>("enabled"));
-        m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {-95.f, ENABLED_Y});
+        m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {defaultX, ENABLED_Y});
+
+        if (m_inLevel) {
+            m_levelToggle = CCMenuItemToggler::createWithStandardSprites(
+                this, menu_selector(AutoDeafenPopup::onLevelEnabled), 0.55f
+            );
+            m_buttonMenu->addChildAtPosition(m_levelToggle, Anchor::Center, {BLOCK_X, ENABLED_Y});
+            this->refreshLevelToggle();
+        }
 
         // Key
         this->addName("Key", {LEFT_X, KEY_Y}, true);
@@ -384,7 +409,7 @@ protected:
 
     void refreshLevelStatus() {
         auto pl = PlayLayer::get();
-        bool custom = pl && levelOverride(pl->m_level) > 0;
+        bool custom = pl && levelOverride(pl->m_level) >= 0;
         if (m_levelStatus) m_levelStatus->setVisible(!custom);
         if (m_resetBtn) {
             m_resetBtn->setVisible(custom);
@@ -398,8 +423,15 @@ protected:
 
         // A level without its own percentage follows the default.
         auto pl = PlayLayer::get();
-        if (m_levelSlider && pl && levelOverride(pl->m_level) == 0) {
-            m_levelSlider->setValue(static_cast<float>(value));
+        if (m_levelCtl.slider && pl && levelOverride(pl->m_level) < 0) {
+            m_levelCtl.slider->setValue(static_cast<float>(value));
+        }
+
+        // 0 switches everything off automatically (the level checkbox follows).
+        if (value == 0 && Mod::get()->getSettingValue<bool>("enabled")) {
+            Mod::get()->setSettingValue<bool>("enabled", false);
+            if (m_enabledToggle) m_enabledToggle->toggle(false);
+            this->refreshLevelToggle();
         }
     }
 
@@ -408,9 +440,11 @@ protected:
         if (!pl) return;
         auto key = levelKey(pl->m_level);
         if (key.empty()) return;
-        Mod::get()->setSavedValue<int>(key, value);
+        Mod::get()->setSavedValue<int>(key + "-pct", value);
+        if (value == 0) Mod::get()->setSavedValue<bool>(key + "-off", true);
         g_settingsDirty = true;
         this->refreshLevelStatus();
+        if (value == 0) this->refreshLevelToggle();
     }
 
     void onReset(CCObject*) {
@@ -418,16 +452,40 @@ protected:
         if (!pl) return;
         auto key = levelKey(pl->m_level);
         if (key.empty()) return;
-        Mod::get()->setSavedValue<int>(key, 0);
+        Mod::get()->setSavedValue<int>(key + "-pct", -1);
         g_settingsDirty = true;
-        if (m_levelSlider) m_levelSlider->setValue(static_cast<float>(globalPercent()));
+        if (m_levelCtl.slider) {
+            m_levelCtl.slider->setValue(static_cast<float>(globalPercent()));
+        }
         this->refreshLevelStatus();
+    }
+
+    // The level checkbox follows the global one: if everything is off,
+    // it shows as off and can't be touched. When everything is back on,
+    // it returns to whatever this level had saved.
+    void refreshLevelToggle() {
+        if (!m_levelToggle) return;
+        auto pl = PlayLayer::get();
+        bool global = Mod::get()->getSettingValue<bool>("enabled");
+        m_levelToggle->setEnabled(global);
+        m_levelToggle->toggle(global && pl && levelEnabled(pl->m_level));
     }
 
     void onEnabled(CCObject*) {
         // The toggler reports its previous state inside the callback.
         bool now = !m_enabledToggle->isToggled();
         Mod::get()->setSettingValue<bool>("enabled", now);
+        g_settingsDirty = true;
+        this->refreshLevelToggle();
+    }
+
+    void onLevelEnabled(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        auto key = levelKey(pl->m_level);
+        if (key.empty()) return;
+        bool now = !m_levelToggle->isToggled();
+        Mod::get()->setSavedValue<bool>(key + "-off", !now);
         g_settingsDirty = true;
     }
 
@@ -495,7 +553,7 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (percent == m_fields->lastPercent) return;
         m_fields->lastPercent = percent;
 
-        if (!Mod::get()->getSettingValue<bool>("enabled")) {
+        if (!Mod::get()->getSettingValue<bool>("enabled") || !levelEnabled(m_level)) {
             this->doUndeafen();
             return;
         }
@@ -503,7 +561,8 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (m_fields->deafened) return;
         if (m_player1 && m_player1->m_isDead) return;
 
-        if (percent >= targetPercent(m_level)) {
+        int target = targetPercent(m_level);
+        if (target > 0 && percent >= target) {
             this->doDeafen();
         }
     }
@@ -535,9 +594,14 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
 
-        auto label = CCLabelBMFont::create("AD", "bigFont.fnt");
-        label->setScale(0.6f);
-        auto spr = CircleButtonSprite::create(label, CircleBaseColor::DarkPurple, CircleBaseSize::Medium);
+        // Discord logo (resources/discord-logo.png); falls back to "AD" if it's missing.
+        CCNode* icon = CCSprite::create("discord-logo.png"_spr);
+        if (!icon) {
+            auto label = CCLabelBMFont::create("AD", "bigFont.fnt");
+            label->setScale(0.6f);
+            icon = label;
+        }
+        auto spr = CircleButtonSprite::create(icon, CircleBaseColor::Blue, CircleBaseSize::Medium);
         auto btn = CCMenuItemSpriteExtra::create(
             spr, this, menu_selector(AutoDeafenPauseLayer::onAutoDeafenMenu)
         );
