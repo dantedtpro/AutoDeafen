@@ -468,16 +468,16 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
         );
         btn->setID("autodeafen-button"_spr);
 
-        if (auto menu = this->getChildByID("right-button-menu")) {
-            menu->addChild(btn);
-            menu->updateLayout();
+        if (auto rightMenu = this->getChildByID("right-button-menu")) {
+            rightMenu->addChild(btn);
+            rightMenu->updateLayout();
         } else {
-            auto menu = CCMenu::create();
+            auto ownMenu = CCMenu::create();
             auto win = CCDirector::sharedDirector()->getWinSize();
-            menu->setPosition({win.width - 30.f, win.height / 2.f});
+            ownMenu->setPosition({win.width - 30.f, win.height / 2.f});
             btn->setPosition({0.f, 0.f});
-            menu->addChild(btn);
-            this->addChild(menu);
+            ownMenu->addChild(btn);
+            this->addChild(ownMenu);
         }
     }
 
