@@ -546,12 +546,8 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
         if (auto rightMenu = this->getChildByID("right-button-menu")) {
             // Use the last visible button of the column as the size/position reference.
             CCNode* ref = nullptr;
-            if (auto children = rightMenu->getChildren()) {
-                CCObject* obj = nullptr;
-                CCARRAY_FOREACH(children, obj) {
-                    auto node = static_cast<CCNode*>(obj);
-                    if (node->isVisible() && node->getContentSize().width > 0.f) ref = node;
-                }
+            for (CCNode* node : rightMenu->getChildrenExt()) {
+                if (node->isVisible() && node->getContentSize().width > 0.f) ref = node;
             }
 
             float factor = 0.7f;
