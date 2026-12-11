@@ -164,11 +164,31 @@ namespace {
         return Mod::get()->getSavedValue<int>(key + "-pct", -1);
     }
 
-    // Per-level on/off switch (stored as "<level key>-off").
-    bool levelEnabled(GJGameLevel* level) {
+    // Per-level checkbox state, stored as "<level key>-sw":
+    //   0 = follows the Default checkbox, 1 = forced on, 2 = forced off.
+    int levelSwitch(GJGameLevel* level) {
         auto key = levelKey(level);
-        if (key.empty()) return true;
-        return !Mod::get()->getSavedValue<bool>(key + "-off", false);
+        if (key.empty()) return 0;
+        int sw = Mod::get()->getSavedValue<int>(key + "-sw", 0);
+        // Older versions saved a plain "-off" flag.
+        if (sw == 0 && Mod::get()->getSavedValue<bool>(key + "-off", false)) sw = 2;
+        return sw;
+    }
+
+    void setLevelSwitch(GJGameLevel* level, int sw) {
+        auto key = levelKey(level);
+        if (key.empty()) return;
+        Mod::get()->setSavedValue<int>(key + "-sw", sw);
+        Mod::get()->setSavedValue<bool>(key + "-off", false);
+    }
+
+    // Is the mod active for this level? A level that was switched on by hand
+    // works even if the Default checkbox is off.
+    bool levelActive(GJGameLevel* level) {
+        int sw = levelSwitch(level);
+        if (sw == 1) return true;
+        if (sw == 2) return false;
+        return Mod::get()->getSettingValue<bool>("enabled");
     }
 
     int globalPercent() {
@@ -178,6 +198,20 @@ namespace {
     int targetPercent(GJGameLevel* level) {
         int ov = levelOverride(level);
         return ov >= 0 ? ov : globalPercent();
+    }
+
+    // The Default checkbox is switched off by itself when the Default slider hits 0.
+    // That only affects levels that use the default: levels with their own
+    // percentage keep working.
+    bool defaultOff() {
+        return Mod::get()->getSavedValue<bool>("default-off", false);
+    }
+
+    // Percentage that is really used while playing (0 = never deafens).
+    int effectivePercent(GJGameLevel* level) {
+        int ov = levelOverride(level);
+        if (ov >= 0) return ov;
+        return defaultOff() ? 0 : globalPercent();
     }
 }
 
@@ -381,7 +415,7 @@ protected:
         m_enabledToggle = CCMenuItemToggler::createWithStandardSprites(
             this, menu_selector(AutoDeafenPopup::onEnabled), 0.55f
         );
-        m_enabledToggle->toggle(Mod::get()->getSettingValue<bool>("enabled"));
+        m_enabledToggle->toggle(Mod::get()->getSettingValue<bool>("enabled") && !defaultOff());
         m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {defaultX, ENABLED_Y});
 
         if (m_inLevel) {
@@ -427,11 +461,11 @@ protected:
             m_levelCtl.slider->setValue(static_cast<float>(value));
         }
 
-        // 0 switches everything off automatically (the level checkbox follows).
-        if (value == 0 && Mod::get()->getSettingValue<bool>("enabled")) {
-            Mod::get()->setSettingValue<bool>("enabled", false);
+        // 0 unchecks the Default checkbox by itself. The level checkbox is NOT
+        // touched, so a level with its own percentage keeps working.
+        if (value == 0) {
+            Mod::get()->setSavedValue<bool>("default-off", true);
             if (m_enabledToggle) m_enabledToggle->toggle(false);
-            this->refreshLevelToggle();
         }
     }
 
@@ -441,7 +475,7 @@ protected:
         auto key = levelKey(pl->m_level);
         if (key.empty()) return;
         Mod::get()->setSavedValue<int>(key + "-pct", value);
-        if (value == 0) Mod::get()->setSavedValue<bool>(key + "-off", true);
+        if (value == 0) setLevelSwitch(pl->m_level, 2);
         g_settingsDirty = true;
         this->refreshLevelStatus();
         if (value == 0) this->refreshLevelToggle();
@@ -466,15 +500,21 @@ protected:
     void refreshLevelToggle() {
         if (!m_levelToggle) return;
         auto pl = PlayLayer::get();
-        bool global = Mod::get()->getSettingValue<bool>("enabled");
-        m_levelToggle->setEnabled(global);
-        m_levelToggle->toggle(global && pl && levelEnabled(pl->m_level));
+        m_levelToggle->setEnabled(true);
+        m_levelToggle->toggle(pl && levelActive(pl->m_level));
     }
 
     void onEnabled(CCObject*) {
         // The toggler reports its previous state inside the callback.
         bool now = !m_enabledToggle->isToggled();
         Mod::get()->setSettingValue<bool>("enabled", now);
+        if (now) Mod::get()->setSavedValue<bool>("default-off", false);
+        if (!now) {
+            // Switching Default off also switches this level off, unless the level
+            // was forced on by hand: then it follows Default again, so it goes off too.
+            auto pl = PlayLayer::get();
+            if (pl && levelSwitch(pl->m_level) == 1) setLevelSwitch(pl->m_level, 0);
+        }
         g_settingsDirty = true;
         this->refreshLevelToggle();
     }
@@ -485,7 +525,10 @@ protected:
         auto key = levelKey(pl->m_level);
         if (key.empty()) return;
         bool now = !m_levelToggle->isToggled();
-        Mod::get()->setSavedValue<bool>(key + "-off", !now);
+        bool defaultOn = Mod::get()->getSettingValue<bool>("enabled");
+        // On: follow Default if it's on, otherwise force it on by itself.
+        // Off: force it off.
+        setLevelSwitch(pl->m_level, now ? (defaultOn ? 0 : 1) : 2);
         g_settingsDirty = true;
     }
 
@@ -553,7 +596,7 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (percent == m_fields->lastPercent) return;
         m_fields->lastPercent = percent;
 
-        if (!Mod::get()->getSettingValue<bool>("enabled") || !levelEnabled(m_level)) {
+        if (!levelActive(m_level)) {
             this->doUndeafen();
             return;
         }
@@ -561,7 +604,7 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (m_fields->deafened) return;
         if (m_player1 && m_player1->m_isDead) return;
 
-        int target = targetPercent(m_level);
+        int target = effectivePercent(m_level);
         if (target > 0 && percent >= target) {
             this->doDeafen();
         }
@@ -590,6 +633,8 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
 };
 
 // Round button in the pause menu (right column) that opens the mod menu.
+// It has the size of the settings (gear) button and goes in the first free slot
+// below it, skipping the buttons that are already there.
 class $modify(AutoDeafenPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
@@ -606,35 +651,84 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
             spr, this, menu_selector(AutoDeafenPauseLayer::onAutoDeafenMenu)
         );
         btn->setID("autodeafen-button"_spr);
+        btn->setVisible(false); // shown once it has its place
 
-        if (auto rightMenu = this->getChildByID("right-button-menu")) {
-            // Use the last visible button of the column as the size/position reference.
-            CCNode* ref = nullptr;
-            for (CCNode* node : rightMenu->getChildrenExt()) {
-                if (node->isVisible() && node->getContentSize().width > 0.f) ref = node;
+        auto ownMenu = CCMenu::create();
+        ownMenu->setID("autodeafen-menu"_spr);
+        ownMenu->setPosition({0.f, 0.f});
+        ownMenu->addChild(btn);
+        this->addChild(ownMenu);
+
+        // Other mods may still be adding their buttons, so the place is
+        // chosen on the next frame, when the right column is complete.
+        this->scheduleOnce(schedule_selector(AutoDeafenPauseLayer::placeAutoDeafenButton), 0.f);
+    }
+
+    void placeAutoDeafenButton(float) {
+        auto ownMenu = this->getChildByID("autodeafen-menu"_spr);
+        if (!ownMenu) return;
+        auto btn = ownMenu->getChildByID("autodeafen-button"_spr);
+        if (!btn) return;
+
+        auto win = CCDirector::sharedDirector()->getWinSize();
+
+        // Every visible button of the right column, in this layer's coordinates.
+        struct Item { CCPoint pos; CCSize size; };
+        std::vector<Item> items;
+        for (CCNode* menu : this->getChildrenExt()) {
+            if (menu == ownMenu || !typeinfo_cast<CCMenu*>(menu)) continue;
+            for (CCNode* node : menu->getChildrenExt()) {
+                if (!node->isVisible()) continue;
+                auto cs = node->getContentSize();
+                if (cs.width <= 0.f || cs.height <= 0.f) continue;
+                auto pos = this->convertToNodeSpace(menu->convertToWorldSpace(node->getPosition()));
+                if (pos.x < win.width * 0.75f) continue; // right column only
+                float sc = node->getScale() * menu->getScale();
+                items.push_back({pos, {cs.width * sc, cs.height * sc}});
             }
-
-            float factor = 0.7f;
-            if (ref && btn->getContentSize().width > 0.f) {
-                float refWidth = ref->getContentSize().width * ref->getScale();
-                factor = std::clamp(refWidth / btn->getContentSize().width, 0.4f, 1.2f);
-            }
-            btn->setScale(factor);
-
-            rightMenu->addChild(btn);
-            rightMenu->updateLayout();
-
-            // Same horizontal axis as the button above it.
-            if (ref) btn->setPositionX(ref->getPositionX());
-        } else {
-            auto ownMenu = CCMenu::create();
-            auto win = CCDirector::sharedDirector()->getWinSize();
-            ownMenu->setPosition({win.width - 30.f, win.height / 2.f});
-            btn->setScale(0.7f);
-            btn->setPosition({0.f, 0.f});
-            ownMenu->addChild(btn);
-            this->addChild(ownMenu);
         }
+
+        // Nothing to copy from: simple fallback on the right edge.
+        if (items.empty()) {
+            btn->setScale(0.7f);
+            btn->setPosition({win.width - 30.f, win.height / 2.f});
+            btn->setVisible(true);
+            return;
+        }
+
+        // The reference is the top button of the column: the settings (gear) button.
+        auto ref = *std::max_element(items.begin(), items.end(), [](Item const& a, Item const& b) {
+            return a.pos.y < b.pos.y;
+        });
+
+        std::vector<float> ys;
+        for (auto const& it : items) {
+            if (std::abs(it.pos.x - ref.pos.x) < ref.size.width * 0.75f) ys.push_back(it.pos.y);
+        }
+        std::sort(ys.begin(), ys.end(), std::greater<float>());
+
+        // Distance between two neighbouring buttons of the column.
+        float step = ref.size.height * 1.15f;
+        for (size_t i = 1; i < ys.size(); i++) {
+            float d = ys[i - 1] - ys[i];
+            if (d > 5.f) { step = d; break; }
+        }
+
+        // First empty slot below the gear.
+        float y = ref.pos.y - step;
+        for (int i = 0; i < 10; i++) {
+            bool taken = false;
+            for (float oy : ys) {
+                if (std::abs(oy - y) < step * 0.5f) { taken = true; break; }
+            }
+            if (!taken) break;
+            y -= step;
+        }
+
+        float baseWidth = std::max(btn->getContentSize().width, 1.f);
+        btn->setScale(std::clamp(ref.size.width / baseWidth, 0.3f, 1.5f));
+        btn->setPosition({ref.pos.x, y});
+        btn->setVisible(true);
     }
 
     void onAutoDeafenMenu(CCObject*) {
