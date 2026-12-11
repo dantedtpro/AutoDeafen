@@ -16,8 +16,9 @@
     "settings": {
         "enabled": {
             "type": "bool",
-            "name": "Enabled",
-            "default": true
+            "name": "Default Enabled",
+            "default": true,
+            "description": "Turns the default percentage on or off. Levels that have their own percentage and are switched on in the pause menu keep working."
         },
         "percent": {
             "type": "int",
@@ -30,6 +31,12 @@
                 "slider": true,
                 "input": true
             }
+        },
+        "undeafen-on-pause": {
+            "type": "bool",
+            "name": "Undeafen When Paused",
+            "description": "Undeafens Discord while the game is paused, so you can talk, and deafens it again when you resume (if you are still past the percentage).",
+            "default": true
         },
         "keybind": {
             "type": "button",

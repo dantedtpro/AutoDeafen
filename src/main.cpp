@@ -6,6 +6,7 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/ui/BasedButtonSprite.hpp>
+#include <Geode/ui/NineSlice.hpp>
 #include <Geode/ui/SliderNode.hpp>
 #include <Geode/ui/TextInput.hpp>
 
@@ -164,15 +165,15 @@ namespace {
         return Mod::get()->getSavedValue<int>(key + "-pct", -1);
     }
 
-    // Per-level checkbox state, stored as "<level key>-sw":
-    //   0 = follows the Default checkbox, 1 = forced on, 2 = forced off.
+    // Per-level checkbox state, stored as "<level key>-sw": 2 = off, anything else = on.
+    // It does not depend on the Default checkbox in any way.
     int levelSwitch(GJGameLevel* level) {
         auto key = levelKey(level);
-        if (key.empty()) return 0;
+        if (key.empty()) return 1;
         int sw = Mod::get()->getSavedValue<int>(key + "-sw", 0);
         // Older versions saved a plain "-off" flag.
         if (sw == 0 && Mod::get()->getSavedValue<bool>(key + "-off", false)) sw = 2;
-        return sw;
+        return sw == 2 ? 2 : 1;
     }
 
     void setLevelSwitch(GJGameLevel* level, int sw) {
@@ -182,13 +183,9 @@ namespace {
         Mod::get()->setSavedValue<bool>(key + "-off", false);
     }
 
-    // Is the mod active for this level? A level that was switched on by hand
-    // works even if the Default checkbox is off.
+    // Is the checkbox of this level on?
     bool levelActive(GJGameLevel* level) {
-        int sw = levelSwitch(level);
-        if (sw == 1) return true;
-        if (sw == 2) return false;
-        return Mod::get()->getSettingValue<bool>("enabled");
+        return levelSwitch(level) != 2;
     }
 
     int globalPercent() {
@@ -201,8 +198,8 @@ namespace {
     }
 
     // The Default checkbox is switched off by itself when the Default slider hits 0.
-    // That only affects levels that use the default: levels with their own
-    // percentage keep working.
+    // The Default checkbox only decides if the default percentage is used: levels
+    // with their own percentage are not affected by it.
     bool defaultOff() {
         return Mod::get()->getSavedValue<bool>("default-off", false);
     }
@@ -211,7 +208,8 @@ namespace {
     int effectivePercent(GJGameLevel* level) {
         int ov = levelOverride(level);
         if (ov >= 0) return ov;
-        return defaultOff() ? 0 : globalPercent();
+        if (defaultOff() || !Mod::get()->getSettingValue<bool>("enabled")) return 0;
+        return globalPercent();
     }
 }
 
@@ -234,15 +232,23 @@ protected:
 
         auto hint = CCLabelBMFont::create("Recording your keys...", "goldFont.fnt");
         hint->setScale(0.7f);
-        m_mainLayer->addChildAtPosition(hint, Anchor::Center, {0.f, 32.f});
+        m_mainLayer->addChildAtPosition(hint, Anchor::Center, {0.f, 36.f});
 
         auto sub = CCLabelBMFont::create("Press your Discord deafen combination, then release it", "chatFont.fnt");
-        sub->setScale(0.7f);
-        m_mainLayer->addChildAtPosition(sub, Anchor::Center, {0.f, 8.f});
+        sub->setScale(0.65f);
+        sub->setOpacity(170);
+        m_mainLayer->addChildAtPosition(sub, Anchor::Center, {0.f, 14.f});
+
+        // The pressed keys are shown on a dark pill.
+        auto pill = NineSlice::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+        pill->setColor({0, 0, 0});
+        pill->setOpacity(110);
+        pill->setContentSize({240.f, 36.f});
+        m_mainLayer->addChildAtPosition(pill, Anchor::Center, {0.f, -24.f});
 
         m_keysLabel = CCLabelBMFont::create("...", "bigFont.fnt");
         m_keysLabel->setScale(0.6f);
-        m_mainLayer->addChildAtPosition(m_keysLabel, Anchor::Center, {0.f, -25.f});
+        m_mainLayer->addChildAtPosition(m_keysLabel, Anchor::Center, {0.f, -24.f});
 
         this->schedule(schedule_selector(KeyRecordPopup::poll));
         return true;
@@ -267,15 +273,23 @@ protected:
                     m_pressed.push_back(vk);
                 }
             }
-            m_keysLabel->setString(keysToString(m_pressed).c_str());
+            this->showKeys(keysToString(m_pressed));
         }
         else if (m_seenAny) {
             m_done = true;
             setKeys(sortedKeys(m_pressed));
-            m_keysLabel->setString(fmt::format("Saved: {}", keysToString(m_pressed)).c_str());
+            this->showKeys(fmt::format("Saved: {}", keysToString(m_pressed)));
             this->unschedule(schedule_selector(KeyRecordPopup::poll));
             this->scheduleOnce(schedule_selector(KeyRecordPopup::finish), 0.8f);
         }
+    }
+
+    // Shows text on the pill, shrinking it if it is too wide.
+    void showKeys(std::string const& text) {
+        m_keysLabel->setString(text.c_str());
+        m_keysLabel->setScale(0.6f);
+        float w = m_keysLabel->getContentSize().width * 0.6f;
+        if (w > 220.f && w > 0.f) m_keysLabel->setScale(0.6f * 220.f / w);
     }
 
     void finish(float) {
@@ -302,6 +316,7 @@ class AutoDeafenPopup : public Popup {
 protected:
     CCMenuItemToggler* m_enabledToggle = nullptr;
     CCMenuItemToggler* m_levelToggle = nullptr;
+    CCMenuItemToggler* m_pauseToggle = nullptr;
     // A slider + its text box + the "%" sign.
     struct PercentControl {
         SliderNode* slider = nullptr;
@@ -315,14 +330,20 @@ protected:
     CCLabelBMFont* m_keyValue = nullptr;
     bool m_inLevel = false;
 
-    static constexpr float NAME_Y = 72.f;
-    static constexpr float INPUT_Y = 46.f;
-    static constexpr float SLIDER_Y = 16.f;
-    static constexpr float STATUS_Y = -12.f;
-    static constexpr float ENABLED_Y = -48.f;
-    static constexpr float KEY_Y = -84.f;
-    static constexpr float LEFT_X = -185.f;
-    static constexpr float BLOCK_X = 100.f;
+    // Layout (the origin is the center of the popup).
+    static constexpr float CARD_W = 456.f;
+    static constexpr float LABEL_X = -216.f;       // left edge of the row names
+    static constexpr float COL_DEFAULT_X = -55.f;  // Default column when a level column exists
+    static constexpr float COL_ALONE_X = 35.f;     // Default column when it is alone
+    static constexpr float COL_LEVEL_X = 126.f;    // level column
+    static constexpr float NAME_Y = 80.f;
+    static constexpr float INPUT_Y = 52.f;
+    static constexpr float SLIDER_Y = 26.f;
+    static constexpr float STATUS_Y = 4.f;
+    static constexpr float ENABLED_Y = -20.f;
+    static constexpr float KEY_Y = -62.f;
+    static constexpr float PAUSE_Y = -98.f;
+    static constexpr float RIGHT_X = 196.f;        // right edge controls (checkbox / buttons)
 
     CCMenuItemSpriteExtra* addBtn(char const* text, int tag, SEL_MenuHandler cb, CCPoint pos) {
         auto spr = ButtonSprite::create(text, "goldFont.fnt", "GJ_button_01.png", 0.8f);
@@ -333,14 +354,37 @@ protected:
         return item;
     }
 
-    void addName(std::string const& text, CCPoint pos, bool leftAligned, float maxWidth = 150.f) {
-        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-        label->setScale(0.45f);
-        // Long level names are shrunk to fit above their slider.
-        float w = label->getContentSize().width * 0.45f;
-        if (w > maxWidth && w > 0.f) label->setScale(0.45f * maxWidth / w);
-        if (leftAligned) label->setAnchorPoint({0.f, 0.5f});
+    // Dark rounded panel used to group things. Add panels before the content
+    // that goes on top of them.
+    void addPanel(CCPoint center, CCSize size, GLubyte opacity) {
+        auto panel = NineSlice::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+        panel->setColor({0, 0, 0});
+        panel->setOpacity(opacity);
+        panel->setContentSize(size);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center, center);
+    }
+
+    // Gold title of a column. Long level names are shrunk to fit.
+    void addHeader(std::string const& text, CCPoint pos, float maxWidth = 160.f) {
+        auto label = CCLabelBMFont::create(text.c_str(), "goldFont.fnt");
+        label->setScale(0.55f);
+        float w = label->getContentSize().width * 0.55f;
+        if (w > maxWidth && w > 0.f) label->setScale(0.55f * maxWidth / w);
         m_mainLayer->addChildAtPosition(label, Anchor::Center, pos);
+    }
+
+    // Name of a row, on the left.
+    void addRowLabel(char const* text, CCPoint pos) {
+        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setScale(0.4f);
+        label->setAnchorPoint({0.f, 0.5f});
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, pos);
+    }
+
+    CCMenuItemToggler* addCheckbox(SEL_MenuHandler cb, CCPoint pos) {
+        auto toggler = CCMenuItemToggler::createWithStandardSprites(this, cb, 0.55f);
+        m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, pos);
+        return toggler;
     }
 
     // Sets the text and shrinks it if it doesn't fit in maxWidth.
@@ -374,71 +418,75 @@ protected:
 
         m_mainLayer->addChildAtPosition(ctl.input, Anchor::Center, {cx - 8.f, INPUT_Y});
         m_mainLayer->addChildAtPosition(ctl.pct, Anchor::Center, {cx + 34.f, INPUT_Y});
-        m_mainLayer->addChildAtPosition(ctl.slider, Anchor::Center, {cx, INPUT_Y - 30.f});
+        m_mainLayer->addChildAtPosition(ctl.slider, Anchor::Center, {cx, SLIDER_Y});
     }
 
     bool init() {
-        if (!Popup::init(420.f, 236.f)) return false;
+        if (!Popup::init(480.f, 270.f)) return false;
         this->setTitle("AutoDeafen");
 
         m_inLevel = PlayLayer::get() != nullptr;
 
-        // Default (centered when it's the only column, i.e. outside a level)
-        float defaultX = m_inLevel ? -BLOCK_X : 0.f;
-        this->addName("Default", {defaultX, NAME_Y}, false);
+        // Dark panels first, so everything else is drawn on top of them:
+        // one for the percentages, one for the key and the options.
+        this->addPanel({0.f, 29.f}, {CARD_W, 130.f}, 90);
+        this->addPanel({0.f, -81.f}, {CARD_W, 74.f}, 90);
+
+        // ---- Column: Default (centered in the free space when it is alone)
+        float defaultX = m_inLevel ? COL_DEFAULT_X : COL_ALONE_X;
+        this->addHeader("Default", {defaultX, NAME_Y});
         this->addPercentControl(defaultX, globalPercent(), m_defaultCtl, [this](int v) {
             this->onDefaultChanged(v);
         });
 
-        // This level
+        // ---- Column: the level that is being played
         if (m_inLevel) {
             auto pl = PlayLayer::get();
             std::string levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
             if (levelName.empty()) levelName = "This level";
-            this->addName(levelName, {BLOCK_X, NAME_Y}, false);
-            this->addPercentControl(BLOCK_X, targetPercent(pl->m_level), m_levelCtl, [this](int v) {
+            this->addHeader(levelName, {COL_LEVEL_X, NAME_Y});
+            this->addPercentControl(COL_LEVEL_X, targetPercent(pl->m_level), m_levelCtl, [this](int v) {
                 this->onLevelChanged(v);
             });
 
             m_levelStatus = CCLabelBMFont::create("Using the default", "chatFont.fnt");
             m_levelStatus->setScale(0.6f);
-            m_levelStatus->setOpacity(170);
-            m_mainLayer->addChildAtPosition(m_levelStatus, Anchor::Center, {BLOCK_X, STATUS_Y});
+            m_levelStatus->setOpacity(150);
+            m_mainLayer->addChildAtPosition(m_levelStatus, Anchor::Center, {COL_LEVEL_X, STATUS_Y});
 
-            m_resetBtn = this->addBtn("Reset", 0, menu_selector(AutoDeafenPopup::onReset), {BLOCK_X, STATUS_Y});
+            m_resetBtn = this->addBtn("Reset", 0, menu_selector(AutoDeafenPopup::onReset), {COL_LEVEL_X, STATUS_Y});
             this->refreshLevelStatus();
         }
 
-        // Enabled: one checkbox under each slider
-        // (left = everything, right = only this level)
-        this->addName("Enabled", {LEFT_X, ENABLED_Y}, true);
-        m_enabledToggle = CCMenuItemToggler::createWithStandardSprites(
-            this, menu_selector(AutoDeafenPopup::onEnabled), 0.55f
-        );
+        // ---- Row: Enabled (one checkbox under each slider)
+        this->addRowLabel("Enabled", {LABEL_X, ENABLED_Y});
+        m_enabledToggle = this->addCheckbox(menu_selector(AutoDeafenPopup::onEnabled), {defaultX, ENABLED_Y});
         m_enabledToggle->toggle(Mod::get()->getSettingValue<bool>("enabled") && !defaultOff());
-        m_buttonMenu->addChildAtPosition(m_enabledToggle, Anchor::Center, {defaultX, ENABLED_Y});
 
         if (m_inLevel) {
-            m_levelToggle = CCMenuItemToggler::createWithStandardSprites(
-                this, menu_selector(AutoDeafenPopup::onLevelEnabled), 0.55f
-            );
-            m_buttonMenu->addChildAtPosition(m_levelToggle, Anchor::Center, {BLOCK_X, ENABLED_Y});
+            m_levelToggle = this->addCheckbox(menu_selector(AutoDeafenPopup::onLevelEnabled), {COL_LEVEL_X, ENABLED_Y});
             this->refreshLevelToggle();
         }
 
-        // Key
-        this->addName("Key", {LEFT_X, KEY_Y}, true);
+        // ---- Row: Key (shown on a small dark pill)
+        this->addRowLabel("Key", {LABEL_X, KEY_Y});
+        this->addPanel({-100.f, KEY_Y}, {150.f, 24.f}, 110);
         m_keyValue = CCLabelBMFont::create("", "goldFont.fnt");
-        m_mainLayer->addChildAtPosition(m_keyValue, Anchor::Center, {-40.f, KEY_Y});
-        this->addBtn("Record", 0, menu_selector(AutoDeafenPopup::onRecord), {60.f, KEY_Y});
-        this->addBtn("Test", 0, menu_selector(AutoDeafenPopup::onTest), {115.f, KEY_Y});
+        m_mainLayer->addChildAtPosition(m_keyValue, Anchor::Center, {-100.f, KEY_Y});
+        this->addBtn("Record", 0, menu_selector(AutoDeafenPopup::onRecord), {95.f, KEY_Y});
+        this->addBtn("Test", 0, menu_selector(AutoDeafenPopup::onTest), {160.f, KEY_Y});
         this->refreshKey();
+
+        // ---- Row: Undeafen when paused
+        this->addRowLabel("Undeafen when paused", {LABEL_X, PAUSE_Y});
+        m_pauseToggle = this->addCheckbox(menu_selector(AutoDeafenPopup::onPauseToggle), {RIGHT_X, PAUSE_Y});
+        m_pauseToggle->toggle(Mod::get()->getSettingValue<bool>("undeafen-on-pause"));
 
         return true;
     }
 
     void refreshKey() {
-        setFitted(m_keyValue, keysToString(getKeys()), 0.45f, 110.f);
+        setFitted(m_keyValue, keysToString(getKeys()), 0.45f, 136.f);
     }
 
     void refreshLevelStatus() {
@@ -494,9 +542,7 @@ protected:
         this->refreshLevelStatus();
     }
 
-    // The level checkbox follows the global one: if everything is off,
-    // it shows as off and can't be touched. When everything is back on,
-    // it returns to whatever this level had saved.
+    // The level checkbox shows the level's own state (independent of Default).
     void refreshLevelToggle() {
         if (!m_levelToggle) return;
         auto pl = PlayLayer::get();
@@ -509,14 +555,7 @@ protected:
         bool now = !m_enabledToggle->isToggled();
         Mod::get()->setSettingValue<bool>("enabled", now);
         if (now) Mod::get()->setSavedValue<bool>("default-off", false);
-        if (!now) {
-            // Switching Default off also switches this level off, unless the level
-            // was forced on by hand: then it follows Default again, so it goes off too.
-            auto pl = PlayLayer::get();
-            if (pl && levelSwitch(pl->m_level) == 1) setLevelSwitch(pl->m_level, 0);
-        }
         g_settingsDirty = true;
-        this->refreshLevelToggle();
     }
 
     void onLevelEnabled(CCObject*) {
@@ -525,11 +564,13 @@ protected:
         auto key = levelKey(pl->m_level);
         if (key.empty()) return;
         bool now = !m_levelToggle->isToggled();
-        bool defaultOn = Mod::get()->getSettingValue<bool>("enabled");
-        // On: follow Default if it's on, otherwise force it on by itself.
-        // Off: force it off.
-        setLevelSwitch(pl->m_level, now ? (defaultOn ? 0 : 1) : 2);
+        setLevelSwitch(pl->m_level, now ? 1 : 2);
         g_settingsDirty = true;
+    }
+
+    void onPauseToggle(CCObject*) {
+        bool now = !m_pauseToggle->isToggled();
+        Mod::get()->setSettingValue<bool>("undeafen-on-pause", now);
     }
 
     void onRecord(CCObject*) {
@@ -561,6 +602,7 @@ public:
 class $modify(AutoDeafenPlayLayer, PlayLayer) {
     struct Fields {
         bool deafened = false;
+        bool pausedUndeafened = false; // undeafened by the pause, deafen again on resume
         int lastPercent = -1;
     };
 
@@ -578,6 +620,9 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+
+        // Paused (and undeafened by the pause): nothing to do until it is resumed.
+        if (m_fields->pausedUndeafened) return;
 
         // Cheap checks every frame (plain variable reads).
         if (m_isPracticeMode || m_startPosObject) {
@@ -615,8 +660,27 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
         if (m_player1 && m_player1->m_isDead) this->doUndeafen();
     }
 
+    // Pausing: undeafen so you can talk, and remember to deafen again on resume.
+    void pauseGame(bool unfocused) {
+        PlayLayer::pauseGame(unfocused);
+        if (m_fields->deafened && Mod::get()->getSettingValue<bool>("undeafen-on-pause")) {
+            this->doUndeafen();
+            m_fields->pausedUndeafened = true;
+        }
+    }
+
+    void resume() {
+        PlayLayer::resume();
+        if (m_fields->pausedUndeafened) {
+            m_fields->pausedUndeafened = false;
+            // Check again right away: it deafens if you are still past the percentage.
+            m_fields->lastPercent = -1;
+        }
+    }
+
     void resetLevel() {
         this->doUndeafen();
+        m_fields->pausedUndeafened = false;
         m_fields->lastPercent = -1;
         PlayLayer::resetLevel();
     }
@@ -627,17 +691,36 @@ class $modify(AutoDeafenPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        m_fields->pausedUndeafened = false;
         this->doUndeafen();
         PlayLayer::onQuit();
     }
 };
 
-// Round button in the pause menu (right column) that opens the mod menu.
-// It has the size of the settings (gear) button and goes in the first free slot
-// below it, skipping the buttons that are already there.
+// Round button in the pause menu that opens the mod menu.
+// It goes in the right column, with exactly the size of the settings (gear)
+// button, in the first free place below the buttons that are already there.
 class $modify(AutoDeafenPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
+
+        auto rightMenu = this->getChildByID("right-button-menu");
+
+        // Reference: the top visible button of the column (the gear).
+        CCNode* ref = nullptr;
+        if (rightMenu) {
+            for (CCNode* node : rightMenu->getChildrenExt()) {
+                if (!node->isVisible()) continue;
+                auto cs = node->getContentSize();
+                if (cs.width <= 0.f || cs.height <= 0.f) continue;
+                if (!ref || node->getPositionY() > ref->getPositionY()) ref = node;
+            }
+        }
+
+        // Our button gets exactly the footprint (size + scale) of the gear, so the
+        // column treats both the same: same size, same alignment, same spacing.
+        CCSize footprint = ref ? ref->getContentSize() : CCSize{40.f, 40.f};
+        float scale = ref ? ref->getScale() : 0.8f;
 
         // Discord logo (resources/discord-logo.png); falls back to "AD" if it's missing.
         CCNode* icon = CCSprite::create("discord-logo.png"_spr);
@@ -646,89 +729,62 @@ class $modify(AutoDeafenPauseLayer, PauseLayer) {
             label->setScale(0.6f);
             icon = label;
         }
-        auto spr = CircleButtonSprite::create(icon, CircleBaseColor::Blue, CircleBaseSize::Medium);
+        auto circle = CircleButtonSprite::create(icon, CircleBaseColor::Blue, CircleBaseSize::Medium);
+        circle->setAnchorPoint({0.5f, 0.5f});
+        circle->setScale(footprint.width / std::max(circle->getContentSize().width, 1.f));
+        circle->setPosition({footprint.width / 2.f, footprint.height / 2.f});
+
+        auto holder = CCNode::create();
+        holder->setContentSize(footprint);
+        holder->addChild(circle);
+
         auto btn = CCMenuItemSpriteExtra::create(
-            spr, this, menu_selector(AutoDeafenPauseLayer::onAutoDeafenMenu)
+            holder, this, menu_selector(AutoDeafenPauseLayer::onAutoDeafenMenu)
         );
+        btn->setScale(scale);
         btn->setID("autodeafen-button"_spr);
-        btn->setVisible(false); // shown once it has its place
 
-        auto ownMenu = CCMenu::create();
-        ownMenu->setID("autodeafen-menu"_spr);
-        ownMenu->setPosition({0.f, 0.f});
-        ownMenu->addChild(btn);
-        this->addChild(ownMenu);
-
-        // Other mods may still be adding their buttons, so the place is
-        // chosen on the next frame, when the right column is complete.
-        this->scheduleOnce(schedule_selector(AutoDeafenPauseLayer::placeAutoDeafenButton), 0.f);
-    }
-
-    void placeAutoDeafenButton(float) {
-        auto ownMenu = this->getChildByID("autodeafen-menu"_spr);
-        if (!ownMenu) return;
-        auto btn = ownMenu->getChildByID("autodeafen-button"_spr);
-        if (!btn) return;
-
-        auto win = CCDirector::sharedDirector()->getWinSize();
-
-        // Every visible button of the right column, in this layer's coordinates.
-        struct Item { CCPoint pos; CCSize size; };
-        std::vector<Item> items;
-        for (CCNode* menu : this->getChildrenExt()) {
-            if (menu == ownMenu || !typeinfo_cast<CCMenu*>(menu)) continue;
-            for (CCNode* node : menu->getChildrenExt()) {
-                if (!node->isVisible()) continue;
-                auto cs = node->getContentSize();
-                if (cs.width <= 0.f || cs.height <= 0.f) continue;
-                auto pos = this->convertToNodeSpace(menu->convertToWorldSpace(node->getPosition()));
-                if (pos.x < win.width * 0.75f) continue; // right column only
-                float sc = node->getScale() * menu->getScale();
-                items.push_back({pos, {cs.width * sc, cs.height * sc}});
-            }
-        }
-
-        // Nothing to copy from: simple fallback on the right edge.
-        if (items.empty()) {
-            btn->setScale(0.7f);
+        if (!rightMenu) {
+            auto ownMenu = CCMenu::create();
+            auto win = CCDirector::sharedDirector()->getWinSize();
+            ownMenu->setPosition({0.f, 0.f});
             btn->setPosition({win.width - 30.f, win.height / 2.f});
-            btn->setVisible(true);
+            ownMenu->addChild(btn);
+            this->addChild(ownMenu);
             return;
         }
 
-        // The reference is the top button of the column: the settings (gear) button.
-        auto ref = *std::max_element(items.begin(), items.end(), [](Item const& a, Item const& b) {
-            return a.pos.y < b.pos.y;
-        });
+        rightMenu->addChild(btn);
+        rightMenu->updateLayout();
+        if (!ref) return;
 
+        // Same vertical line as the gear.
+        btn->setPositionX(ref->getPositionX());
+
+        // Where the buttons that were already there are (same coordinates as ours).
         std::vector<float> ys;
-        for (auto const& it : items) {
-            if (std::abs(it.pos.x - ref.pos.x) < ref.size.width * 0.75f) ys.push_back(it.pos.y);
+        for (CCNode* node : rightMenu->getChildrenExt()) {
+            if (node == btn || !node->isVisible()) continue;
+            auto cs = node->getContentSize();
+            if (cs.width <= 0.f || cs.height <= 0.f) continue;
+            ys.push_back(node->getPositionY());
         }
+        if (ys.empty()) return;
         std::sort(ys.begin(), ys.end(), std::greater<float>());
 
         // Distance between two neighbouring buttons of the column.
-        float step = ref.size.height * 1.15f;
+        float step = footprint.height * scale * 1.15f;
         for (size_t i = 1; i < ys.size(); i++) {
             float d = ys[i - 1] - ys[i];
-            if (d > 5.f) { step = d; break; }
+            if (d > 1.f) { step = d; break; }
         }
 
-        // First empty slot below the gear.
-        float y = ref.pos.y - step;
-        for (int i = 0; i < 10; i++) {
-            bool taken = false;
-            for (float oy : ys) {
-                if (std::abs(oy - y) < step * 0.5f) { taken = true; break; }
-            }
-            if (!taken) break;
-            y -= step;
+        // First free place: right below the last button. If the column left
+        // empty room above ours (a hidden slot), move up to close it.
+        float expectedY = ys.back() - step;
+        if (!rightMenu->getLayout() || btn->getPositionY() < expectedY - step * 0.5f) {
+            btn->setPositionY(expectedY);
         }
-
-        float baseWidth = std::max(btn->getContentSize().width, 1.f);
-        btn->setScale(std::clamp(ref.size.width / baseWidth, 0.3f, 1.5f));
-        btn->setPosition({ref.pos.x, y});
-        btn->setVisible(true);
     }
 
     void onAutoDeafenMenu(CCObject*) {
